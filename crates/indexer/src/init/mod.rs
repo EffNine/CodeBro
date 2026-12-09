@@ -420,9 +420,9 @@ pub fn run(workspace_root: &Path) -> Result<()> {
     }
     {
         // Documentation references: docs become modules whose Documents
-        // edges resolve to uniquely-named symbols.
-        let mut docs: Vec<(String, String)> = Vec::new();
-        let mut skipped_docs_cap: usize = 0;
+        // edges resolve to uniquely-named symbols. Collect+sort before capping
+        // so the selected subset is deterministic across filesystems.
+        let mut doc_candidates: Vec<(String, PathBuf)> = Vec::new();
         let max_doc_bytes = repo_intel::MAX_DOC_FILE_BYTES;
         let max_doc_files = repo_intel::max_doc_files();
         for entry in WalkDir::new(&root)
@@ -434,26 +434,31 @@ pub fn run(workspace_root: &Path) -> Result<()> {
             if !entry.file_type().is_file() || !graph_edges::is_doc_file(entry.path()) {
                 continue;
             }
-            if docs.len() >= max_doc_files {
-                skipped_docs_cap += 1;
-                continue;
-            }
-            if std::fs::metadata(entry.path())
-                .map(|m| m.len())
-                .unwrap_or(u64::MAX)
-                > max_doc_bytes
-            {
-                continue;
-            }
-            let Ok(content) = std::fs::read_to_string(entry.path()) else {
-                continue;
-            };
             let doc_rel = entry
                 .path()
                 .strip_prefix(&root)
                 .unwrap_or(entry.path())
                 .to_string_lossy()
                 .to_string();
+            doc_candidates.push((doc_rel, entry.path().to_path_buf()));
+        }
+        doc_candidates.sort_by(|a, b| a.0.cmp(&b.0));
+        let skipped_docs_cap = doc_candidates.len().saturating_sub(max_doc_files);
+        if skipped_docs_cap > 0 {
+            doc_candidates.truncate(max_doc_files);
+        }
+        let mut docs: Vec<(String, String)> = Vec::new();
+        for (doc_rel, path) in doc_candidates {
+            if std::fs::metadata(&path)
+                .map(|m| m.len())
+                .unwrap_or(u64::MAX)
+                > max_doc_bytes
+            {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             let mid = ModuleId::new(format!("mod::{doc_rel}"));
             let mut mf = ModuleFact::new(mid, doc_rel.clone());
             mf.path = Some(doc_rel.clone());
@@ -464,7 +469,6 @@ pub fn run(workspace_root: &Path) -> Result<()> {
             builder.add_module(mf);
             docs.push((doc_rel, content));
         }
-        docs.sort();
         if skipped_docs_cap > 0 {
             eprintln!("  skipped:     {skipped_docs_cap} doc files (doc file cap)");
         }
