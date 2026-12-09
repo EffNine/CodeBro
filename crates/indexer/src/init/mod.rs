@@ -1518,8 +1518,11 @@ fn package_for_path<'a>(
 /// Returns (files, skipped_due_to_file_cap). Deterministic: collects,
 /// sorts by path, then applies the file-count cap.
 fn discover_source_files(root: &Path) -> (Vec<PathBuf>, usize) {
+    discover_source_files_with_max(root, repo_intel::max_source_files())
+}
+
+fn discover_source_files_with_max(root: &Path, max_files: usize) -> (Vec<PathBuf>, usize) {
     let mut out = Vec::new();
-    let max_files = repo_intel::max_source_files();
     for entry in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
@@ -1539,6 +1542,7 @@ fn discover_source_files(root: &Path) -> (Vec<PathBuf>, usize) {
         }
     }
     out.sort();
+    let max_files = max_files.max(1);
     let skipped_file_cap = out.len().saturating_sub(max_files);
     if skipped_file_cap > 0 {
         out.truncate(max_files);
@@ -3313,5 +3317,26 @@ mod python_node_tests {
             patterns.contains(&"multi-language".to_string()),
             "{patterns:?}"
         );
+    }
+
+    #[test]
+    fn discover_source_files_respects_max_file_cap_deterministically() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        for name in ["b.rs", "a.rs", "c.rs"] {
+            std::fs::write(dir.path().join("src").join(name), "pub fn f() {}\n").unwrap();
+        }
+        let (files, skipped) = super::discover_source_files_with_max(dir.path(), 2);
+        let rels: Vec<String> = files
+            .iter()
+            .map(|p| {
+                p.strip_prefix(dir.path())
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(rels, vec!["src/a.rs".to_string(), "src/b.rs".to_string()]);
+        assert_eq!(skipped, 1);
     }
 }
