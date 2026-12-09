@@ -54,7 +54,7 @@ pub fn run(workspace_root: &Path) -> Result<()> {
     let (packages, build_targets) = discover_packages(&root, &ws_id);
 
     // ── Source files ─────────────────────────────────────────────────
-    let files = discover_source_files(&root);
+    let (files, skipped_file_cap) = discover_source_files(&root);
 
     // Incremental indexing is content-addressed: unchanged files reuse the
     // parse cache keyed by their content digest, so no previous-digest state
@@ -75,13 +75,16 @@ pub fn run(workspace_root: &Path) -> Result<()> {
     let mut pending_tests: Vec<TestFact> = Vec::new();
     let mut collected_routes: Vec<SymbolFact> = Vec::new();
     let mut skipped_oversized: usize = 0;
+    let mut skipped_total_bytes: usize = 0;
+    let mut total_source_bytes: u64 = 0;
     let mut lang_stats: repo_intel::LangStats = Default::default();
     // Machine-generated "source" files that embed datasets (common in ML
     // repos: data.py with megabytes of array literals, bundled minified
     // bundles, snapshot dumps with a .js/.py extension) explode parse
     // memory and CPU for zero engineering value. Real hand-written source
     // stays far below this bound.
-    const MAX_SOURCE_FILE_BYTES: u64 = 512 * 1024;
+    let max_source_file_bytes = repo_intel::MAX_SOURCE_FILE_BYTES;
+    let max_total_source_bytes = repo_intel::max_total_source_bytes();
     for file in &files {
         let rel = file
             .strip_prefix(&root)
@@ -96,18 +99,23 @@ pub fn run(workspace_root: &Path) -> Result<()> {
 
         // Size gate before any read: one stat instead of loading the
         // whole file into memory just to reject it.
-        match std::fs::metadata(file) {
-            Ok(meta) if meta.len() <= MAX_SOURCE_FILE_BYTES => {}
+        let file_len = match std::fs::metadata(file) {
+            Ok(meta) if meta.len() <= max_source_file_bytes => meta.len(),
             _ => {
                 skipped_oversized += 1;
                 continue;
             }
+        };
+        if total_source_bytes.saturating_add(file_len) > max_total_source_bytes {
+            skipped_total_bytes += 1;
+            continue;
         }
 
         let source = match std::fs::read_to_string(file) {
             Ok(s) => s,
             Err(_) => continue, // binary/unreadable: skip
         };
+        total_source_bytes = total_source_bytes.saturating_add(file_len);
 
         let stat_entry = lang_stats.entry(language.to_string()).or_insert((0, 0));
         stat_entry.0 += 1;
@@ -414,7 +422,9 @@ pub fn run(workspace_root: &Path) -> Result<()> {
         // Documentation references: docs become modules whose Documents
         // edges resolve to uniquely-named symbols.
         let mut docs: Vec<(String, String)> = Vec::new();
-        const MAX_DOC_BYTES: u64 = 256 * 1024;
+        let mut skipped_docs_cap: usize = 0;
+        let max_doc_bytes = repo_intel::MAX_DOC_FILE_BYTES;
+        let max_doc_files = repo_intel::max_doc_files();
         for entry in WalkDir::new(&root)
             .follow_links(false)
             .into_iter()
@@ -424,10 +434,14 @@ pub fn run(workspace_root: &Path) -> Result<()> {
             if !entry.file_type().is_file() || !graph_edges::is_doc_file(entry.path()) {
                 continue;
             }
+            if docs.len() >= max_doc_files {
+                skipped_docs_cap += 1;
+                continue;
+            }
             if std::fs::metadata(entry.path())
                 .map(|m| m.len())
                 .unwrap_or(u64::MAX)
-                > MAX_DOC_BYTES
+                > max_doc_bytes
             {
                 continue;
             }
@@ -451,6 +465,9 @@ pub fn run(workspace_root: &Path) -> Result<()> {
             docs.push((doc_rel, content));
         }
         docs.sort();
+        if skipped_docs_cap > 0 {
+            eprintln!("  skipped:     {skipped_docs_cap} doc files (doc file cap)");
+        }
 
         let mut symbols_by_name: std::collections::BTreeMap<String, Vec<String>> =
             Default::default();
@@ -519,6 +536,7 @@ pub fn run(workspace_root: &Path) -> Result<()> {
     let gen_state = codebro_core::RepoState::capture(&root);
 
     let model: FactsModel = builder.build();
+    let model = model.with_schema_version(crate::engineering_facts::FACTS_SCHEMA_VERSION);
     let model = if let Some(state) = gen_state {
         model.with_generation_repo_state(state)
     } else {
@@ -563,11 +581,17 @@ pub fn run(workspace_root: &Path) -> Result<()> {
     eprintln!("  frameworks:    {}", counts.frameworks);
     eprintln!("  entry points:  {}", counts.entry_points);
     eprintln!("  parse cache:   {cache_hits} reused, {cache_misses} parsed");
+    if skipped_file_cap > 0 {
+        eprintln!("  skipped:     {skipped_file_cap} source files (file count cap)");
+    }
     if skipped_oversized > 0 {
         eprintln!(
             "  skipped:     {skipped_oversized} oversized source files (>{} KiB)",
-            MAX_SOURCE_FILE_BYTES / 1024
+            max_source_file_bytes / 1024
         );
+    }
+    if skipped_total_bytes > 0 {
+        eprintln!("  skipped:     {skipped_total_bytes} source files (total byte cap)");
     }
     eprintln!("  facts file:  {}", out.display());
 
@@ -864,6 +888,7 @@ struct DiscoveredPackage {
 /// Deterministic order; skip-list shared with source discovery.
 fn manifest_dirs(root: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
+    let max_manifest_dirs = repo_intel::max_manifest_dirs();
     for entry in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
@@ -886,6 +911,9 @@ fn manifest_dirs(root: &Path) -> Vec<PathBuf> {
         if is_manifest {
             if let Some(parent) = entry.path().parent() {
                 dirs.push(parent.to_path_buf());
+                if dirs.len() >= max_manifest_dirs {
+                    break;
+                }
             }
         }
     }
@@ -1487,8 +1515,11 @@ fn package_for_path<'a>(
 }
 
 /// Discover source files, skipping common build/vendor directories.
-fn discover_source_files(root: &Path) -> Vec<PathBuf> {
+/// Returns (files, skipped_due_to_file_cap). Deterministic: collects,
+/// sorts by path, then applies the file-count cap.
+fn discover_source_files(root: &Path) -> (Vec<PathBuf>, usize) {
     let mut out = Vec::new();
+    let max_files = repo_intel::max_source_files();
     for entry in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
@@ -1508,7 +1539,11 @@ fn discover_source_files(root: &Path) -> Vec<PathBuf> {
         }
     }
     out.sort();
-    out
+    let skipped_file_cap = out.len().saturating_sub(max_files);
+    if skipped_file_cap > 0 {
+        out.truncate(max_files);
+    }
+    (out, skipped_file_cap)
 }
 
 /// Map the parser's symbol kind onto the canonical facts model kind.
@@ -1550,7 +1585,7 @@ fn map_visibility(vis: Option<&str>) -> Visibility {
 pub fn load_facts_model(root: &Path) -> Option<FactsModel> {
     let path = root.join(".codebro/facts.json");
     let bytes = std::fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    FactsModel::from_json_slice(&bytes).ok()
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -1627,7 +1662,8 @@ pub fn compute_facts_diff(root: &Path) -> Result<FactsDiffReport> {
 
     // Current per-file digests over the same discovery rules init uses.
     let mut current: std::collections::BTreeMap<String, String> = Default::default();
-    for file in discover_source_files(&root) {
+    let (files, _skipped_file_cap) = discover_source_files(&root);
+    for file in files {
         let Ok(source) = std::fs::read_to_string(&file) else {
             continue;
         };
@@ -2718,15 +2754,21 @@ mod tests {
         run(dir.path()).unwrap();
         let raw = std::fs::read_to_string(dir.path().join(".codebro/facts.json")).unwrap();
         let model: FactsModel = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            model.schema_version(),
+            crate::engineering_facts::FACTS_SCHEMA_VERSION
+        );
         let digests = model.file_digests().expect("digests present");
         assert!(digests.contains_key("src/lib.rs"));
 
-        // A pre-Phase-4 store without digests must still load.
+        // A pre-envelope store without schema_version/file_digests must still load.
         let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
         let mut legacy = value.clone();
+        legacy.as_object_mut().unwrap().remove("schema_version");
         legacy["file_digests"] = serde_json::Value::Null;
         let stripped = serde_json::to_string(&legacy).unwrap();
         let old_model: FactsModel = serde_json::from_str(&stripped).unwrap();
+        assert_eq!(old_model.schema_version(), "0.0.0");
         assert!(old_model.file_digests().is_none());
     }
 

@@ -50,13 +50,65 @@ pub fn skip_dir(name: &str) -> bool {
             | "vendor"
             | ".venv"
             | "venv"
+            | ".tox"
+            | ".nox"
+            | ".eggs"
             | "__pycache__"
             | ".mypy_cache"
             | ".pytest_cache"
+            | ".ruff_cache"
             | "site-packages"
             | ".next"
             | "coverage"
     )
+}
+
+/// Per-file source size cap (bytes). Files larger than this are skipped.
+pub const MAX_SOURCE_FILE_BYTES: u64 = 512 * 1024;
+/// Per-doc size cap (bytes).
+pub const MAX_DOC_FILE_BYTES: u64 = 256 * 1024;
+/// Default max number of source files indexed in one run.
+pub const DEFAULT_MAX_SOURCE_FILES: usize = 20_000;
+/// Default max aggregate bytes read from source files in one run.
+pub const DEFAULT_MAX_TOTAL_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
+/// Default max number of doc files scanned for references.
+pub const DEFAULT_MAX_DOC_FILES: usize = 4_000;
+/// Default max manifest-bearing directories scanned.
+pub const DEFAULT_MAX_MANIFEST_DIRS: usize = 4_000;
+
+fn env_limit_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(default)
+}
+
+fn env_limit_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(default)
+}
+
+pub fn max_source_files() -> usize {
+    env_limit_usize("CODEBRO_MAX_SOURCE_FILES", DEFAULT_MAX_SOURCE_FILES)
+}
+
+pub fn max_total_source_bytes() -> u64 {
+    env_limit_u64(
+        "CODEBRO_MAX_TOTAL_SOURCE_BYTES",
+        DEFAULT_MAX_TOTAL_SOURCE_BYTES,
+    )
+}
+
+pub fn max_doc_files() -> usize {
+    env_limit_usize("CODEBRO_MAX_DOC_FILES", DEFAULT_MAX_DOC_FILES)
+}
+
+pub fn max_manifest_dirs() -> usize {
+    env_limit_usize("CODEBRO_MAX_MANIFEST_DIRS", DEFAULT_MAX_MANIFEST_DIRS)
 }
 
 /// Excludes generated evaluation trial trees from engineering facts.

@@ -240,9 +240,12 @@ pub fn compute_freshness(
 /// counted via `skipped`.
 pub fn scan_current_digests(root: &Path) -> (BTreeMap<String, String>, usize) {
     use walkdir::WalkDir;
-    const MAX_SOURCE_FILE_BYTES: u64 = 512 * 1024;
+    let max_source_file_bytes = super::repo_intel::MAX_SOURCE_FILE_BYTES;
+    let max_source_files = super::repo_intel::max_source_files();
+    let max_total_source_bytes = super::repo_intel::max_total_source_bytes();
     let mut digests = BTreeMap::new();
     let mut skipped = 0usize;
+    let mut total_bytes: u64 = 0;
     for entry in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
@@ -285,10 +288,19 @@ pub fn scan_current_digests(root: &Path) -> (BTreeMap<String, String>, usize) {
         if !known_ext && !known_manifest && file_level.is_empty() {
             continue;
         }
-        if std::fs::metadata(entry.path())
-            .map(|m| m.len())
-            .unwrap_or(u64::MAX)
-            > MAX_SOURCE_FILE_BYTES
+        if digests.len() >= max_source_files {
+            skipped += 1;
+            continue;
+        }
+        let file_len = match std::fs::metadata(entry.path()) {
+            Ok(m) => m.len(),
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        };
+        if file_len > max_source_file_bytes
+            || total_bytes.saturating_add(file_len) > max_total_source_bytes
         {
             skipped += 1;
             continue;
@@ -310,6 +322,7 @@ pub fn scan_current_digests(root: &Path) -> (BTreeMap<String, String>, usize) {
             format!("{:x}", h.finalize())
         };
         digests.insert(rel, hash);
+        total_bytes = total_bytes.saturating_add(file_len);
     }
     (digests, skipped)
 }
