@@ -16,6 +16,31 @@ use crate::engineering_facts::{
 // ── IDs ───────────────────────────────────────────────────────────────────
 
 #[test]
+fn facts_model_schema_version_defaults_for_legacy_and_roundtrips() {
+    let model = FactsModel::default();
+    let bytes = serde_json::to_vec(&model).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        v.get("schema_version").and_then(|x| x.as_str()),
+        Some("1.0.0")
+    );
+
+    // Legacy payload without schema_version should load as 0.0.0.
+    let mut legacy = v.clone();
+    legacy.as_object_mut().unwrap().remove("schema_version");
+    let loaded =
+        FactsModel::from_json_slice(serde_json::to_vec(&legacy).unwrap().as_slice()).unwrap();
+    assert_eq!(loaded.schema_version(), "0.0.0");
+
+    // Unknown future version should be rejected.
+    let mut future = v.clone();
+    future["schema_version"] = serde_json::Value::String("9.0.0".to_string());
+    let err =
+        FactsModel::from_json_slice(serde_json::to_vec(&future).unwrap().as_slice()).unwrap_err();
+    assert!(err.to_string().contains("unsupported facts schema_version"));
+}
+
+#[test]
 fn ids_are_opaque_but_comparable() {
     let a = SymbolId::new("sym::alpha");
     let b = SymbolId::new("sym::alpha");

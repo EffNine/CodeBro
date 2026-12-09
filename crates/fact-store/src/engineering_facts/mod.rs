@@ -141,6 +141,13 @@ pub struct ModelCounts {
     pub total: usize,
 }
 
+pub const FACTS_SCHEMA_VERSION: &str = "1.0.0";
+
+fn default_facts_schema_version() -> String {
+    // Legacy facts.json files predate the explicit schema envelope.
+    "0.0.0".to_string()
+}
+
 /// An immutable, frozen collection of engineering facts.
 ///
 /// Build once via [`FactsBuilder`]; afterwards the model has no mutation
@@ -148,6 +155,10 @@ pub struct ModelCounts {
 /// binary-search lookups that allocate nothing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FactsModel {
+    /// Schema version for the persisted facts.json envelope. Missing in
+    /// legacy stores (defaults to "0.0.0") for backward-compatible reads.
+    #[serde(default = "default_facts_schema_version")]
+    schema_version: String,
     workspaces: Vec<WorkspaceFact>,
     modules: Vec<ModuleFact>,
     packages: Vec<PackageFact>,
@@ -183,6 +194,7 @@ impl FactsModel {
     /// An empty, immutable model.
     pub fn empty() -> Self {
         FactsModel {
+            schema_version: FACTS_SCHEMA_VERSION.to_string(),
             workspaces: Vec::new(),
             modules: Vec::new(),
             packages: Vec::new(),
@@ -200,6 +212,33 @@ impl FactsModel {
             generation_repo_state: None,
             file_digests: None,
         }
+    }
+
+    /// Persisted facts.json schema version (`"0.0.0"` for legacy stores).
+    pub fn schema_version(&self) -> &str {
+        &self.schema_version
+    }
+
+    /// Attach the current schema version (used by writers).
+    pub fn with_schema_version(mut self, version: impl Into<String>) -> Self {
+        self.schema_version = version.into();
+        self
+    }
+
+    /// Deserialize a facts.json payload, accepting legacy stores that predate
+    /// the schema_version field. Returns an error for unknown future major
+    /// versions to avoid silently misreading incompatible payloads.
+    pub fn from_json_slice(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        let model: Self = serde_json::from_slice(bytes)?;
+        let v = model.schema_version();
+        let supported = v == "0.0.0" || v == FACTS_SCHEMA_VERSION;
+        if !supported {
+            return Err(serde_json::Error::io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unsupported facts schema_version: {v}"),
+            )));
+        }
+        Ok(model)
     }
 
     /// Start a mutable builder that freezes into an immutable model.
@@ -595,6 +634,7 @@ impl FactsBuilder {
         }
 
         let mut model = FactsModel {
+            schema_version: FACTS_SCHEMA_VERSION.to_string(),
             workspaces: self.workspaces,
             modules: self.modules,
             packages: self.packages,

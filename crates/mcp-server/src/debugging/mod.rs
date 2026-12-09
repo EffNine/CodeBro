@@ -824,7 +824,7 @@ mod live_pipeline_regression {
         // Build the store exactly as the server does (public path).
         let model_bytes = std::fs::read(dir.path().join(".codebro/facts.json")).unwrap();
         let model: crate::engineering_facts::FactsModel =
-            serde_json::from_slice(&model_bytes).unwrap();
+            crate::engineering_facts::FactsModel::from_json_slice(&model_bytes).unwrap();
         let s = FactStore::from_model(&model);
         let r = analyze_root_cause(RootCauseInput {
             verification: &v,

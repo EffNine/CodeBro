@@ -6626,12 +6626,10 @@ fn inject_project_context(
     let store = {
         let path = workspace.join(".codebro/facts.json");
         match std::fs::read(&path) {
-            Ok(bytes) => {
-                match serde_json::from_slice::<crate::engineering_facts::FactsModel>(&bytes) {
-                    Ok(model) => Some(crate::fact_store::FactStore::from_model(&model)),
-                    Err(_) => None,
-                }
-            }
+            Ok(bytes) => match crate::engineering_facts::FactsModel::from_json_slice(&bytes) {
+                Ok(model) => Some(crate::fact_store::FactStore::from_model(&model)),
+                Err(_) => None,
+            },
             Err(_) => None,
         }
     };

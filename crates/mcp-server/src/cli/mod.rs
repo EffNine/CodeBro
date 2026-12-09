@@ -189,8 +189,13 @@ pub async fn run() -> Result<()> {
             let models = std::thread::spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
-                    .build()?;
-                rt.block_on(crate::providers::fetch_models(&base_url, key.as_deref()))
+                    .build()
+                    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                rt.block_on(crate::providers::fetch_models_raw(
+                    &base_url,
+                    key.as_deref(),
+                ))
+                .map_err(|e| anyhow::anyhow!(e.human()))
             })
             .join()
             .map_err(|_| anyhow::anyhow!("model listing thread panicked"))??;
@@ -471,12 +476,10 @@ fn inject_project_context(
     let store = {
         let path = workspace.join(".codebro/facts.json");
         match std::fs::read(&path) {
-            Ok(bytes) => {
-                match serde_json::from_slice::<crate::engineering_facts::FactsModel>(&bytes) {
-                    Ok(model) => Some(crate::fact_store::FactStore::from_model(&model)),
-                    Err(_) => None,
-                }
-            }
+            Ok(bytes) => match crate::engineering_facts::FactsModel::from_json_slice(&bytes) {
+                Ok(model) => Some(crate::fact_store::FactStore::from_model(&model)),
+                Err(_) => None,
+            },
             Err(_) => None,
         }
     };

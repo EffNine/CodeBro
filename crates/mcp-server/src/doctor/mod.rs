@@ -127,7 +127,7 @@ pub fn report(workspace_root: &Path) -> Result<(i32, Vec<Check>)> {
     // ── 4. Fact store ─────────────────────────────────────────────────
     let facts_path = codebro_dir.join("facts.json");
     match std::fs::read(&facts_path) {
-        Ok(bytes) => match serde_json::from_slice::<crate::engineering_facts::FactsModel>(&bytes) {
+        Ok(bytes) => match crate::engineering_facts::FactsModel::from_json_slice(&bytes) {
             Ok(model) => {
                 let store = crate::fact_store::FactStore::from_model(&model);
                 let validation = crate::fact_store::validation::FactValidation::validate(&store);
@@ -270,9 +270,7 @@ pub fn report(workspace_root: &Path) -> Result<(i32, Vec<Check>)> {
     {
         let facts_path = codebro_dir.join("facts.json");
         if let Ok(bytes) = std::fs::read(&facts_path) {
-            if let Ok(model) =
-                serde_json::from_slice::<crate::engineering_facts::FactsModel>(&bytes)
-            {
+            if let Ok(model) = crate::engineering_facts::FactsModel::from_json_slice(&bytes) {
                 let store = crate::fact_store::FactStore::from_model(&model);
                 // Stale index: generation state vs current HEAD.
                 let gen = model.generation_repo_state();

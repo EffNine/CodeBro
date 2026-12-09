@@ -163,23 +163,21 @@ impl WorkspaceState {
             }
         }
         let store = match std::fs::read(&path) {
-            Ok(bytes) => {
-                match serde_json::from_slice::<crate::engineering_facts::FactsModel>(&bytes) {
-                    Ok(model) => FactStore::from_model(&model),
-                    Err(e) => {
-                        let quarantined = crate::persistence::quarantine_file(&path).ok().flatten();
-                        tracing::warn!(
-                            "quarantining unparseable {}: {e} (moved to {})",
-                            path.display(),
-                            quarantined
-                                .as_ref()
-                                .map(|q| q.display().to_string())
-                                .unwrap_or_else(|| "<quarantine failed>".to_string())
-                        );
-                        FactStore::empty()
-                    }
+            Ok(bytes) => match crate::engineering_facts::FactsModel::from_json_slice(&bytes) {
+                Ok(model) => FactStore::from_model(&model),
+                Err(e) => {
+                    let quarantined = crate::persistence::quarantine_file(&path).ok().flatten();
+                    tracing::warn!(
+                        "quarantining unparseable {}: {e} (moved to {})",
+                        path.display(),
+                        quarantined
+                            .as_ref()
+                            .map(|q| q.display().to_string())
+                            .unwrap_or_else(|| "<quarantine failed>".to_string())
+                    );
+                    FactStore::empty()
                 }
-            }
+            },
             Err(_) => FactStore::empty(),
         };
         *guard = Some((mtime, store.clone()));

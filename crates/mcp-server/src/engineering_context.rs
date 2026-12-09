@@ -637,7 +637,7 @@ fn load_fact_store(workspace_root: &std::path::Path) -> crate::fact_store::FactS
     let path = workspace_root.join(".codebro/facts.json");
     match std::fs::read(&path) {
         Ok(bytes) => {
-            match serde_json::from_slice::<crate::engineering_facts::FactsModel>(&bytes) {
+            match crate::engineering_facts::FactsModel::from_json_slice(&bytes) {
                 Ok(model) => crate::fact_store::FactStore::from_model(&model),
                 // Mirror the server's fail-safe: never crash composition on
                 // a corrupt store; degrade to empty and let the note + doctor
