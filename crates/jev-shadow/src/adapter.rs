@@ -85,10 +85,11 @@ impl JevClient {
             model: config.model.clone(),
             timeout: config.timeout,
             max_retries: config.max_retries,
-            http: reqwest::Client::builder()
-                .timeout(config.timeout + Duration::from_millis(500))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
+            http: codebro_core::http::build_client(
+                config.timeout + Duration::from_millis(500),
+                None,
+            )
+            .unwrap_or_else(|_| reqwest::Client::new()),
         }
     }
 
@@ -121,10 +122,8 @@ impl JevClient {
         loop {
             attempt += 1;
             let call = self.post_once(&payload, &key).await;
-            let retryable = matches!(
-                call.status,
-                RequestStatus::Http429 | RequestStatus::Http529
-            ) && attempt <= self.max_retries;
+            let retryable = matches!(call.status, RequestStatus::Http429 | RequestStatus::Http529)
+                && attempt <= self.max_retries;
             if retryable {
                 let wait = call
                     .retry_after_hint
@@ -137,13 +136,17 @@ impl JevClient {
         }
     }
 
-    async fn post_once(
-        &self,
-        payload: &serde_json::Value,
-        key: &str,
-    ) -> SingleAttempt {
+    async fn post_once(&self, payload: &serde_json::Value, key: &str) -> SingleAttempt {
         let started = Instant::now();
-        let send = tokio::time::timeout(self.timeout, self.http.post(&self.endpoint).bearer_auth(key).json(payload).send()).await;
+        let send = tokio::time::timeout(
+            self.timeout,
+            self.http
+                .post(&self.endpoint)
+                .bearer_auth(key)
+                .json(payload)
+                .send(),
+        )
+        .await;
         let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         match send {
             Err(_) => SingleAttempt::timeout(elapsed_ms),
@@ -157,12 +160,7 @@ impl JevClient {
             Ok(Ok(resp)) => {
                 let http_status = resp.status().as_u16();
                 let retry_after = parse_retry_after(resp.headers());
-                let text = match tokio::time::timeout(
-                    self.timeout,
-                    resp.text(),
-                )
-                .await
-                {
+                let text = match tokio::time::timeout(self.timeout, resp.text()).await {
                     Err(_) => return SingleAttempt::timeout(elapsed_ms),
                     Ok(Err(_)) => return SingleAttempt::network(elapsed_ms),
                     Ok(Ok(t)) => t,
@@ -179,13 +177,48 @@ impl JevClient {
                         }),
                         None => SingleAttempt::malformed(latency_ms, http_status),
                     },
-                    401 => SingleAttempt::status(RequestStatus::Http401, latency_ms, http_status, retry_after),
-                    403 => SingleAttempt::status(RequestStatus::Http403, latency_ms, http_status, retry_after),
-                    422 => SingleAttempt::status(RequestStatus::Http422, latency_ms, http_status, retry_after),
-                    429 => SingleAttempt::status(RequestStatus::Http429, latency_ms, http_status, retry_after),
-                    529 => SingleAttempt::status(RequestStatus::Http529, latency_ms, http_status, retry_after),
-                    500..=599 => SingleAttempt::status(RequestStatus::Http5xx, latency_ms, http_status, retry_after),
-                    _ => SingleAttempt::status(RequestStatus::Http5xx, latency_ms, http_status, retry_after),
+                    401 => SingleAttempt::status(
+                        RequestStatus::Http401,
+                        latency_ms,
+                        http_status,
+                        retry_after,
+                    ),
+                    403 => SingleAttempt::status(
+                        RequestStatus::Http403,
+                        latency_ms,
+                        http_status,
+                        retry_after,
+                    ),
+                    422 => SingleAttempt::status(
+                        RequestStatus::Http422,
+                        latency_ms,
+                        http_status,
+                        retry_after,
+                    ),
+                    429 => SingleAttempt::status(
+                        RequestStatus::Http429,
+                        latency_ms,
+                        http_status,
+                        retry_after,
+                    ),
+                    529 => SingleAttempt::status(
+                        RequestStatus::Http529,
+                        latency_ms,
+                        http_status,
+                        retry_after,
+                    ),
+                    500..=599 => SingleAttempt::status(
+                        RequestStatus::Http5xx,
+                        latency_ms,
+                        http_status,
+                        retry_after,
+                    ),
+                    _ => SingleAttempt::status(
+                        RequestStatus::Http5xx,
+                        latency_ms,
+                        http_status,
+                        retry_after,
+                    ),
                 }
             }
         }
@@ -210,19 +243,54 @@ struct SingleAttempt {
 
 impl SingleAttempt {
     fn ok(ok: SuccessBody) -> Self {
-        SingleAttempt { status: RequestStatus::Ok, latency_ms: ok.latency_ms, http_status: Some(ok.http_status), retry_after_hint: None, ok: Some(ok) }
+        SingleAttempt {
+            status: RequestStatus::Ok,
+            latency_ms: ok.latency_ms,
+            http_status: Some(ok.http_status),
+            retry_after_hint: None,
+            ok: Some(ok),
+        }
     }
-    fn status(status: RequestStatus, latency_ms: u64, http_status: u16, retry_after_hint: Option<Duration>) -> Self {
-        SingleAttempt { status, latency_ms, http_status: Some(http_status), retry_after_hint, ok: None }
+    fn status(
+        status: RequestStatus,
+        latency_ms: u64,
+        http_status: u16,
+        retry_after_hint: Option<Duration>,
+    ) -> Self {
+        SingleAttempt {
+            status,
+            latency_ms,
+            http_status: Some(http_status),
+            retry_after_hint,
+            ok: None,
+        }
     }
     fn timeout(latency_ms: u64) -> Self {
-        SingleAttempt { status: RequestStatus::Timeout, latency_ms, http_status: None, retry_after_hint: None, ok: None }
+        SingleAttempt {
+            status: RequestStatus::Timeout,
+            latency_ms,
+            http_status: None,
+            retry_after_hint: None,
+            ok: None,
+        }
     }
     fn network(latency_ms: u64) -> Self {
-        SingleAttempt { status: RequestStatus::Network, latency_ms, http_status: None, retry_after_hint: None, ok: None }
+        SingleAttempt {
+            status: RequestStatus::Network,
+            latency_ms,
+            http_status: None,
+            retry_after_hint: None,
+            ok: None,
+        }
     }
     fn malformed(latency_ms: u64, http_status: u16) -> Self {
-        SingleAttempt { status: RequestStatus::Malformed, latency_ms, http_status: Some(http_status), retry_after_hint: None, ok: None }
+        SingleAttempt {
+            status: RequestStatus::Malformed,
+            latency_ms,
+            http_status: Some(http_status),
+            retry_after_hint: None,
+            ok: None,
+        }
     }
 
     fn into_call(self, model: &str) -> JevCall {
@@ -231,7 +299,11 @@ impl SingleAttempt {
                 status: RequestStatus::Ok,
                 http_status: Some(ok.http_status),
                 latency_ms: ok.latency_ms,
-                model: if ok.model.is_empty() { model.to_string() } else { ok.model },
+                model: if ok.model.is_empty() {
+                    model.to_string()
+                } else {
+                    ok.model
+                },
                 answers: ok.answers,
                 input_tokens: ok.usage.input_tokens,
                 output_tokens: ok.usage.output_tokens,
@@ -251,7 +323,11 @@ impl SingleAttempt {
 fn parse_success(text: &str) -> Option<(HashMap<String, JevAnswer>, JevUsage, String)> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
     let obj = v.as_object()?;
-    let model = obj.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string();
+    let model = obj
+        .get("model")
+        .and_then(|m| m.as_str())
+        .unwrap_or("")
+        .to_string();
     let answers_v = obj.get("answers")?;
     let answers_map = answers_v.as_object()?;
     let mut answers = HashMap::new();

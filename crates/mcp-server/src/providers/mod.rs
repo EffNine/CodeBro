@@ -8,7 +8,6 @@ pub use catalog::{
     DEEPSEEK_CATALOG,
 };
 pub use models::{
-    actionable_model_error, discover_model, discover_models, fetch_models, fetch_models_raw,
-    is_auth_failure, pick_default, pick_default_from_discovery, DiscoveredModel, DiscoveryError,
-    ModelDiscovery,
+    actionable_model_error, discover_model, discover_models, fetch_models_raw, is_auth_failure,
+    pick_default, pick_default_from_discovery, DiscoveredModel, DiscoveryError, ModelDiscovery,
 };

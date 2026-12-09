@@ -127,7 +127,11 @@ impl ConductorProvider {
             base_url: resolve_base_url(),
             model: resolve_model(),
             api_key: resolve_api_key(),
-            client: reqwest::Client::new(),
+            client: codebro_core::http::build_client(
+                Duration::from_secs(CONSULTATION_TIMEOUT_SECS),
+                Some(Duration::from_secs(10)),
+            )
+            .unwrap_or_else(|_| reqwest::Client::new()),
             timeout: Duration::from_secs(CONSULTATION_TIMEOUT_SECS),
         }
     }

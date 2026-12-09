@@ -147,17 +147,12 @@ pub async fn fetch_models_raw(
     base_url: &str,
     api_key: Option<&str>,
 ) -> Result<Vec<String>, DiscoveryError> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .connect_timeout(Duration::from_secs(8))
-        .build()
-        .map_err(|e| DiscoveryError::Network(e.to_string()))?;
+    let client =
+        codebro_core::http::build_client(Duration::from_secs(10), Some(Duration::from_secs(8)))
+            .map_err(|e| DiscoveryError::Network(e.to_string()))?;
 
     let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let mut req = client.get(&url);
-    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
-        req = req.bearer_auth(key);
-    }
+    let req = codebro_core::http::with_bearer(client.get(&url), api_key);
 
     let res = req
         .send()
@@ -188,39 +183,6 @@ pub async fn fetch_models_raw(
     if models.is_empty() {
         return Err(DiscoveryError::Empty);
     }
-    Ok(models)
-}
-
-/// Fetch the list of model ids advertised by an OpenAI-compatible provider.
-/// Legacy convenience wrapper; prefer [`fetch_models_raw`] when callers need
-/// failure classification.
-pub async fn fetch_models(base_url: &str, api_key: Option<&str>) -> Result<Vec<String>> {
-    let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .connect_timeout(Duration::from_secs(8))
-        .build()?;
-
-    let mut req = client.get(&url);
-    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
-        req = req.bearer_auth(key);
-    }
-
-    let res = req
-        .send()
-        .await
-        .with_context(|| format!("Failed to fetch models from {}", url))?;
-
-    let json: serde_json::Value = res.json().await?;
-    let mut models = Vec::new();
-    if let Some(data) = json["data"].as_array() {
-        for entry in data {
-            if let Some(id) = entry["id"].as_str() {
-                models.push(id.to_string());
-            }
-        }
-    }
-
     Ok(models)
 }
 

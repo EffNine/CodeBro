@@ -16,6 +16,7 @@
 pub mod cancellation;
 pub mod config;
 pub mod error;
+pub mod http;
 pub mod persistence;
 pub mod provenance;
 pub mod repo_state;

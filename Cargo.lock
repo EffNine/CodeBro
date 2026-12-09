@@ -285,6 +285,7 @@ dependencies = [
  "libc",
  "portable-pty",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
